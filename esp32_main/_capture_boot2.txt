@@ -1,0 +1,23 @@
+I (121) esp_image: segment 1: paddr=0003ac30 vaddr=30100000 sizeI (4681) mc_wifi: 等待连接 nakesnake ...
+I (4701) mc_wifi: netif MAC 58:E6:C5:D3:59:60
+I (4701) mc_wifi: STA netif 已手动创建并 start（唯一一次 add）
+I (4701) mc_wifi: STA 启动，连接 nakesnake ...
+I (4711) H_API: esp_wifi_remote_connect
+W (4741) mc_wifi: STA_START 重复事件 #2，跳过（netif 已 start）
+W (7141) mc_wifi: WiFi 断开 (reason=203)，重连中...
+I (7141) H_API: esp_wifi_remote_connect
+W (9571) mc_wifi: WiFi 断开 (reason=205)，重连中...
+I (9571) H_API: esp_wifi_remote_connect
+I (12311) esp_wifi_remote: esp_wifi_internal_reg_rxcb: sta: 0x400453c8
+I (12311) mc_wifi: rxcb 已注册
+I (12311) mc_wifi: 已关联 AP，等待 IP...
+I (13371) esp_netif_handlers: sta ip: 192.168.3.170, mask: 255.255.255.0, gw: 192.168.3.1
+I (13371) mc_wifi: WiFi 已连接，IP: 192.168.3.170
+I (13371) mc_server: WiFi 已连接
+I (13381) mc_http: HTTP 服务器已启动：http://0.0.0.0:80/1.8.8/
+I (13381) mc_ws: WebSocket 服务器已启动：ws://0.0.0.0:8081/
+I (13391) mc_proto: MC 1.8.8 协议核心已就绪 (协议 47, 区块半径 2, 生物/箱子/昼夜已启用)
+I (13391) mc_server: 游戏任务启动
+I (13391) mc_server: === 启动完成 ===
+I (13401) mc_server: 浏览器打开: http://192.168.3.170/1.8.8/  (游戏端口 ws://192.168.3.170:8081/)
+I (13411) main_task: Returned from app_main()

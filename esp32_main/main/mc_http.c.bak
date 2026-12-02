@@ -1,0 +1,184 @@
+/*
+ * mc_http.c - HTTP 服务器
+ *   GET  /          网页前端（Three.js 游戏）
+ *   GET  /world     JSON 方块数组，如 [{"x":1,"y":0,"z":3,"t":2},...]
+ *   POST /setblock  表单参数 x,y,z,t,del  （del=1 删除）
+ *   POST /save      世界存档到 SD 卡
+ *   POST /resetworld 重置地形并存档
+ * 说明：esp_http_server 默认单线程，handler 串行执行，无需额外加锁。
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "esp_log.h"
+#include "esp_http_server.h"
+
+#include "mc_http.h"
+#include "mc_html.h"
+#include "mc_world.h"
+#include "mc_save.h"
+
+static const char *TAG = "mc_http";
+
+static httpd_handle_t s_server = NULL;
+
+/* ---------------- GET / ---------------- */
+static esp_err_t handle_root(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_send(req, MC_HTML, HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
+
+/* ---------------- GET /world（流式输出 JSON） ---------------- */
+static esp_err_t handle_world(httpd_req_t *req)
+{
+    char buf[1024];
+    int used = 0;
+    int n = mc_world_count();
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+
+    if (httpd_resp_send_chunk(req, "[", 1) != ESP_OK) {
+        return ESP_FAIL;
+    }
+
+    for (int i = 0; i < n; i++) {
+        const block_t *b = mc_world_get(i);
+        if (b == NULL) {
+            break;
+        }
+        int need = snprintf(buf + used, sizeof(buf) - used,
+                            "%s{\"x\":%ld,\"y\":%ld,\"z\":%ld,\"t\":%u}",
+                            (i == 0) ? "" : ",", (long)b->x, (long)b->y, (long)b->z, (unsigned)b->type);
+        if (need < 0) {
+            break;
+        }
+        if (used + need >= (int)sizeof(buf)) {
+            /* 缓冲满，先发送再继续 */
+            httpd_resp_send_chunk(req, buf, used);
+            used = 0;
+            need = snprintf(buf, sizeof(buf),
+                            "%s{\"x\":%ld,\"y\":%ld,\"z\":%ld,\"t\":%u}",
+                            (i == 0) ? "" : ",", (long)b->x, (long)b->y, (long)b->z, (unsigned)b->type);
+        }
+        used += need;
+    }
+    if (used > 0) {
+        httpd_resp_send_chunk(req, buf, used);
+    }
+    httpd_resp_send_chunk(req, "]", 1);
+    httpd_resp_send_chunk(req, NULL, 0);   /* 结束 */
+    return ESP_OK;
+}
+
+/* ---------------- POST /setblock ---------------- */
+static esp_err_t handle_setblock(httpd_req_t *req)
+{
+    char buf[256];
+    char v[16];
+    int ret = httpd_req_recv(req, buf, sizeof(buf) - 1);
+    if (ret <= 0) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "no body");
+        return ESP_FAIL;
+    }
+    buf[ret] = '\0';
+
+    int x, y, z;
+    bool del;
+    if (httpd_query_key_value(buf, "x", v, sizeof(v)) != ESP_OK) {
+        goto bad;
+    }
+    x = atoi(v);
+    if (httpd_query_key_value(buf, "y", v, sizeof(v)) != ESP_OK) {
+        goto bad;
+    }
+    y = atoi(v);
+    if (httpd_query_key_value(buf, "z", v, sizeof(v)) != ESP_OK) {
+        goto bad;
+    }
+    z = atoi(v);
+    if (httpd_query_key_value(buf, "del", v, sizeof(v)) != ESP_OK) {
+        goto bad;
+    }
+    del = (strcmp(v, "1") == 0);
+
+    int t = 0;
+    if (!del && httpd_query_key_value(buf, "t", v, sizeof(v)) == ESP_OK) {
+        t = atoi(v);
+    }
+
+    bool ok;
+    if (del) {
+        ok = mc_world_remove(x, y, z);
+    } else {
+        ok = mc_world_add(x, y, z, t);
+    }
+    httpd_resp_sendstr(req, ok ? "ok" : "err");
+    return ESP_OK;
+
+bad:
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "missing args");
+    return ESP_FAIL;
+}
+
+/* ---------------- POST /save ---------------- */
+static esp_err_t handle_save(httpd_req_t *req)
+{
+    mc_save_store();
+    httpd_resp_sendstr(req, "saved");
+    return ESP_OK;
+}
+
+/* ---------------- POST /resetworld ---------------- */
+static esp_err_t handle_reset(httpd_req_t *req)
+{
+    mc_world_reset_terrain();
+    httpd_resp_sendstr(req, "reset");
+    return ESP_OK;
+}
+
+esp_err_t mc_http_start(void)
+{
+    if (s_server != NULL) {
+        return ESP_OK;
+    }
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.server_port = 80;
+    cfg.stack_size = 8192;
+    cfg.uri_match_fn = httpd_uri_match_wildcard;
+
+    esp_err_t ret = httpd_start(&s_server, &cfg);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "HTTP 服务器启动失败: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    httpd_uri_t uri = { 0 };
+    uri.method = HTTP_GET;
+    uri.uri = "/";
+    uri.handler = handle_root;
+    httpd_register_uri_handler(s_server, &uri);
+
+    uri.uri = "/world";
+    uri.handler = handle_world;
+    httpd_register_uri_handler(s_server, &uri);
+
+    uri.method = HTTP_POST;
+    uri.uri = "/setblock";
+    uri.handler = handle_setblock;
+    httpd_register_uri_handler(s_server, &uri);
+
+    uri.uri = "/save";
+    uri.handler = handle_save;
+    httpd_register_uri_handler(s_server, &uri);
+
+    uri.uri = "/resetworld";
+    uri.handler = handle_reset;
+    httpd_register_uri_handler(s_server, &uri);
+
+    ESP_LOGI(TAG, "HTTP 服务器已启动，端口 %d", cfg.server_port);
+    return ESP_OK;
+}

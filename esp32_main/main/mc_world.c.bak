@@ -1,0 +1,250 @@
+/*
+ * mc_world.c - 网页版 MC 方块世界管理（ESP-IDF 移植自 esp32_4_a.ino）
+ */
+#include <stdlib.h>
+#include <string.h>
+#include "esp_heap_caps.h"
+#include "esp_random.h"
+#include "esp_log.h"
+
+#include "mc_world.h"
+#include "mc_save.h"
+
+static const char *TAG = "mc_world";
+
+static block_t *blocks = NULL;
+static int blockCount = 0;
+
+/* Arduino random(min, max) 语义：返回 [min, max) */
+static int arduino_random(int min, int max)
+{
+    if (max <= min) {
+        return min;
+    }
+    return min + (int)(esp_random() % (uint32_t)(max - min));
+}
+
+bool mc_world_init(void)
+{
+    if (blocks != NULL) {
+        /* 重复初始化时清空世界（加载/重置前调用） */
+        blockCount = 0;
+        return true;
+    }
+    blocks = heap_caps_malloc(MAX_BLOCKS * sizeof(block_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (blocks == NULL) {
+        /* PSRAM 不可用时退回内部 RAM */
+        blocks = heap_caps_malloc(MAX_BLOCKS * sizeof(block_t), MALLOC_CAP_8BIT);
+    }
+    if (blocks == NULL) {
+        ESP_LOGE(TAG, "blocks 内存分配失败 (%d bytes)", (int)(MAX_BLOCKS * sizeof(block_t)));
+        return false;
+    }
+    blockCount = 0;
+    ESP_LOGI(TAG, "blocks 分配成功，位于 %s，共 %d 字节",
+             heap_caps_check_integrity_all(true) ? "heap" : "heap",
+             (int)(MAX_BLOCKS * sizeof(block_t)));
+    return true;
+}
+
+int mc_world_find(int x, int y, int z)
+{
+    for (int i = 0; i < blockCount; i++) {
+        if (blocks[i].x == x && blocks[i].y == y && blocks[i].z == z) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool mc_world_add(int x, int y, int z, int type)
+{
+    if (blockCount >= MAX_BLOCKS) {
+        return false;
+    }
+    int idx = mc_world_find(x, y, z);
+    if (idx >= 0) {
+        blocks[idx].type = (uint8_t)type;
+        ESP_LOGD(TAG, "[ADD] update (%d,%d,%d) type=%d", x, y, z, type);
+    } else {
+        blocks[blockCount].x = x;
+        blocks[blockCount].y = y;
+        blocks[blockCount].z = z;
+        blocks[blockCount].type = (uint8_t)type;
+        blockCount++;
+        ESP_LOGD(TAG, "[ADD] new (%d,%d,%d) type=%d total=%d", x, y, z, type, blockCount);
+    }
+    return true;
+}
+
+bool mc_world_remove(int x, int y, int z)
+{
+    int idx = mc_world_find(x, y, z);
+    if (idx >= 0) {
+        blocks[idx] = blocks[blockCount - 1];
+        blockCount--;
+        ESP_LOGD(TAG, "[REMOVE] ok (%d,%d,%d), remain=%d", x, y, z, blockCount);
+    } else {
+        ESP_LOGD(TAG, "[REMOVE] NOT FOUND (%d,%d,%d)", x, y, z);
+    }
+    return idx >= 0;
+}
+
+int mc_world_count(void)
+{
+    return blockCount;
+}
+
+const block_t *mc_world_get(int i)
+{
+    if (i < 0 || i >= blockCount) {
+        return NULL;
+    }
+    return &blocks[i];
+}
+
+void mc_world_reset_terrain(void)
+{
+    blockCount = 0;
+
+    /* 地表：17x17 草地 + 泥土 + 石头 + 基岩 */
+    for (int x = -8; x <= 8; x++) {
+        for (int z = -8; z <= 8; z++) {
+            mc_world_add(x, 0, z, BLOCK_GRASS);
+            mc_world_add(x, -1, z, BLOCK_DIRT);
+            for (int y = -6; y <= -2; y++) {
+                mc_world_add(x, y, z, BLOCK_STONE);
+            }
+            mc_world_add(x, -7, z, BLOCK_STONE);
+        }
+    }
+
+    /* 煤矿脉 */
+    for (int i = 0; i < 12; i++) {
+        int x = arduino_random(-8, 9);
+        int z = arduino_random(-8, 9);
+        int y = arduino_random(-6, -1);
+        for (int j = 0; j < 3; j++) {
+            int nx = x + arduino_random(-1, 2);
+            int ny = y + arduino_random(-1, 2);
+            int nz = z + arduino_random(-1, 2);
+            if (nx >= -8 && nx <= 8 && ny >= -6 && ny <= -2 && nz >= -8 && nz <= 8) {
+                mc_world_add(nx, ny, nz, BLOCK_COAL_ORE);
+            }
+        }
+    }
+    /* 铁矿脉 */
+    for (int i = 0; i < 8; i++) {
+        int x = arduino_random(-8, 9);
+        int z = arduino_random(-8, 9);
+        int y = arduino_random(-5, -2);
+        for (int j = 0; j < 3; j++) {
+            int nx = x + arduino_random(-1, 2);
+            int ny = y + arduino_random(-1, 2);
+            int nz = z + arduino_random(-1, 2);
+            if (nx >= -8 && nx <= 8 && ny >= -6 && ny <= -2 && nz >= -8 && nz <= 8) {
+                mc_world_add(nx, ny, nz, BLOCK_IRON_ORE);
+            }
+        }
+    }
+    /* 金矿脉 */
+    for (int i = 0; i < 5; i++) {
+        int x = arduino_random(-8, 9);
+        int z = arduino_random(-8, 9);
+        int y = arduino_random(-6, -3);
+        for (int j = 0; j < 2; j++) {
+            int nx = x + arduino_random(-1, 2);
+            int ny = y + arduino_random(-1, 2);
+            int nz = z + arduino_random(-1, 2);
+            if (nx >= -8 && nx <= 8 && ny >= -6 && ny <= -2 && nz >= -8 && nz <= 8) {
+                mc_world_add(nx, ny, nz, BLOCK_GOLD_ORE);
+            }
+        }
+    }
+
+    /* 中央树 */
+    for (int h = 1; h <= 4; h++) {
+        mc_world_add(0, h, 0, BLOCK_WOOD);
+    }
+    for (int dx = -2; dx <= 2; dx++) {
+        for (int dz = -2; dz <= 2; dz++) {
+            mc_world_add(dx, 5, dz, BLOCK_LEAF);
+            mc_world_add(dx, 6, dz, BLOCK_LEAF);
+        }
+    }
+
+    /* 小村庄 */
+    int villageX = 4;
+    int villageZ = 0;
+
+    /* 房屋1 */
+    for (int x = villageX; x <= villageX + 3; x++) {
+        for (int z = villageZ; z <= villageZ + 3; z++) {
+            mc_world_add(x, 0, z, BLOCK_WOOD);
+        }
+    }
+    for (int y = 1; y <= 2; y++) {
+        mc_world_add(villageX, y, villageZ, BLOCK_WOOD);
+        mc_world_add(villageX + 3, y, villageZ, BLOCK_WOOD);
+        mc_world_add(villageX, y, villageZ + 3, BLOCK_WOOD);
+        mc_world_add(villageX + 3, y, villageZ + 3, BLOCK_WOOD);
+    }
+    mc_world_add(villageX + 1, 3, villageZ + 1, BLOCK_WOOD);
+    mc_world_add(villageX + 2, 3, villageZ + 1, BLOCK_WOOD);
+    mc_world_add(villageX + 1, 1, villageZ + 1, BLOCK_BED);
+    mc_world_add(villageX + 2, 1, villageZ + 2, BLOCK_CHEST);
+
+    /* 房屋2 */
+    int v2x = villageX;
+    int v2z = villageZ + 5;
+    for (int x = v2x; x <= v2x + 3; x++) {
+        for (int z = v2z; z <= v2z + 3; z++) {
+            mc_world_add(x, 0, z, BLOCK_WOOD);
+        }
+    }
+    for (int y = 1; y <= 2; y++) {
+        mc_world_add(v2x, y, v2z, BLOCK_WOOD);
+        mc_world_add(v2x + 3, y, v2z, BLOCK_WOOD);
+        mc_world_add(v2x, y, v2z + 3, BLOCK_WOOD);
+        mc_world_add(v2x + 3, y, v2z + 3, BLOCK_WOOD);
+    }
+    mc_world_add(v2x + 1, 3, v2z + 1, BLOCK_WOOD);
+    mc_world_add(v2x + 2, 3, v2z + 1, BLOCK_WOOD);
+    mc_world_add(v2x + 1, 1, v2z + 1, BLOCK_BED);
+
+    /* 房屋3 */
+    int v3x = villageX;
+    int v3z = villageZ + 10;
+    for (int x = v3x; x <= v3x + 3; x++) {
+        for (int z = v3z; z <= v3z + 3; z++) {
+            mc_world_add(x, 0, z, BLOCK_WOOD);
+        }
+    }
+    for (int y = 1; y <= 2; y++) {
+        mc_world_add(v3x, y, v3z, BLOCK_WOOD);
+        mc_world_add(v3x + 3, y, v3z, BLOCK_WOOD);
+        mc_world_add(v3x, y, v3z + 3, BLOCK_WOOD);
+        mc_world_add(v3x + 3, y, v3z + 3, BLOCK_WOOD);
+    }
+    mc_world_add(v3x + 1, 3, v3z + 1, BLOCK_WOOD);
+    mc_world_add(v3x + 2, 3, v3z + 1, BLOCK_WOOD);
+    mc_world_add(v3x + 2, 1, v3z + 2, BLOCK_CHEST);
+
+    /* 农田 */
+    int farmX = -4;
+    int farmZ = 4;
+    for (int x = farmX; x <= farmX + 4; x++) {
+        for (int z = farmZ; z <= farmZ + 4; z++) {
+            mc_world_add(x, 0, z, BLOCK_FARMLAND);
+            mc_world_add(x, 1, z, BLOCK_WHEAT);
+        }
+    }
+
+    /* 苹果树 */
+    mc_world_add(5, 1, 1, BLOCK_APPLE);
+    mc_world_add(6, 1, 7, BLOCK_APPLE);
+    mc_world_add(5, 1, 12, BLOCK_APPLE);
+
+    ESP_LOGI(TAG, "地形&小型村庄生成完成（地下矿脉+底部基岩），方块数=%d", blockCount);
+    mc_save_store();
+}

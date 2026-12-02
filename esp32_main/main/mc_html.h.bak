@@ -1,0 +1,802 @@
+/*
+ * mc_html.h - 网页版 MC 前端（Three.js）
+ * 内容提取自 esp32_4_a.ino，保持原样
+ */
+#pragma once
+
+static const char MC_HTML[] = R"HTML(
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ESP32 Mini MC FPS</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#111;color:#fff;font-family:sans-serif;overflow:hidden}
+#info{position:absolute;top:8px;left:8px;z-index:9;padding:6px 10px;background:#0008}
+#coord{position:absolute;top:60px;left:8px;z-index:9;padding:6px 10px;background:#0008}
+#btnbar{position:absolute;top:8px;right:8px;z-index:9}
+#tip{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:#000c;padding:16px;border-radius:8px;z-index:10}
+#cross{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:20px;height:20px;color:#fff;font-size:24px;pointer-events:none;z-index:5}
+button{padding:6px 12px;margin:4px;background:#369;color:#fff;border:none;border-radius:4px}
+button:active{background:#247}
+canvas{display:block}
+
+#cmdInputBox{
+  position:absolute;
+  bottom:60px;
+  left:10px;
+  z-index:20;
+  display:none;
+}
+#cmdInput{
+  width:420px;
+  padding:8px 10px;
+  font-size:16px;
+  background:#000000bb;
+  border:1px solid #777;
+  color:#fff;
+  outline:none;
+}
+/* ==========背包UI样式========== */
+#hotbar{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:4px;z-index:12;}
+.hotslot{width:46px;height:46px;background:#333;border:2px solid #666;position:relative;cursor:pointer;}
+.hotslot.active{border-color:#ffdd00;}
+#invOverlay{position:absolute;width:100%;height:100%;background:rgba(0,0,0,0.65);display:none;z-index:13;}
+#invPanel{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#222;padding:14px;border:2px solid #888;}
+.invrow{display:flex;gap:4px;margin:4px 0;}
+.invslot{width:42px;height:42px;background:#303030;border:1px solid #555;position:relative;cursor:pointer;}
+.itemcount{position:absolute;bottom:1px;right:2px;font-size:11px;color:#ff0;pointer-events:none}
+.itemname{position:absolute;top:1px;left:2px;font-size:9px;color:#eee;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="info">WASD移动｜空格跳跃｜Shift加速｜左键放置方块｜右键挖掘方块｜Q丢弃物品｜E打开完整背包｜数字1‑9切换快捷栏｜T打开指令栏</div>
+<div id="coord">坐标 X:0 Y:0 Z:0 | 模式：创造</div>
+<div id="btnbar">
+<button onclick="toggleGameMode()">切换生存/创造</button>
+<button onclick="saveWorld()">💾手动保存</button>
+<button onclick="resetWorld()">🔄重置地形</button>
+</div>
+<div id="tip">点击画面锁定鼠标开始游戏<br>ESC解除鼠标锁定</div>
+<div id="cross">+</div>
+<canvas id="cv"></canvas>
+
+<div id="hotbar"></div>
+<div id="invOverlay">
+  <div id="invPanel">
+    <div class="invrow" id="invMain"></div>
+    <div style="text-align:center;margin-top:8px">[E]关闭背包</div>
+  </div>
+</div>
+
+<div id="cmdInputBox">
+  <input id="cmdInput" placeholder="输入指令，以 / 开头，回车执行，ESC关闭">
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.132.2/build/three.min.js"></script>
+<script>
+let scene,camera,renderer,raycaster;
+let blockMeshMap = new Map();
+let blockList = [];
+const api = location.origin;
+let lastWorldStr = "";
+
+const blockNames={"0":"空","1":"石头","2":"草方块","3":"木头","4":"树叶","5":"泥土","6":"沙石","7":"箱子","8":"床","9":"耕地","10":"小麦","11":"苹果","12":"煤矿石","13":"铁矿石","14":"金矿石"};
+
+let isCreative = true;
+const MAX_INV_SLOT = 30;
+const MAX_STACK = 64;
+let inventory = [];
+let selectedHot = 0;
+let invOpen = false;
+let dragSlot = null;
+
+function initInventory(){
+  inventory = [];
+  for(let i=0;i<MAX_INV_SLOT;i++) inventory.push({type:0,count:0});
+}
+initInventory();
+
+function renderInventoryUI(){
+  const hotbarEl = document.getElementById("hotbar");
+  const invMainEl = document.getElementById("invMain");
+  hotbarEl.innerHTML="";
+  invMainEl.innerHTML="";
+  for(let i=0;i<9;i++){
+    const s = inventory[i];
+    const div = document.createElement("div");
+    div.className = "hotslot"+(i===selectedHot?" active":"");
+    div.dataset.slot = i;
+    div.innerHTML = `<div class="itemname">${blockNames[String(s.type)]||""}</div><div class="itemcount">${s.count>0?s.count:""}</div>`;
+    div.onmousedown = (e)=>{dragStart(i,e);};
+    hotbarEl.appendChild(div);
+  }
+  for(let i=9;i<MAX_INV_SLOT;i++){
+    const s = inventory[i];
+    const div = document.createElement("div");
+    div.className = "invslot";
+    div.dataset.slot = i;
+    div.innerHTML = `<div class="itemname">${blockNames[String(s.type)]||""}</div><div class="itemcount">${s.count>0?s.count:""}</div>`;
+    div.onmousedown = (e)=>{dragStart(i,e);};
+    invMainEl.appendChild(div);
+  }
+}
+function dragStart(slot,evt){dragSlot=slot;evt.preventDefault();}
+document.addEventListener("mouseup",(e)=>{
+  if(dragSlot!==null){
+    const t = document.elementFromPoint(e.clientX,e.clientY);
+    if(t && t.dataset && t.dataset.slot != null){
+      const to = Number(t.dataset.slot);
+      const tmp = {...inventory[dragSlot]};
+      inventory[dragSlot] = {...inventory[to]};
+      inventory[to] = tmp;
+      renderInventoryUI();
+    }
+    dragSlot=null;
+  }
+});
+
+function toggleGameMode(){
+  isCreative = !isCreative;
+  if(isCreative === false){
+    for(let i=0;i<MAX_INV_SLOT;i++) inventory[i]={type:0,count:0};
+  }else{
+    const giveList=[1,2,3,4,5,6,7,8,9,10,11,12,13,14];
+    for(let i=0;i<giveList.length;i++){
+      inventory[i]={type:giveList[i],count:999};
+    }
+    for(let i=giveList.length;i<MAX_INV_SLOT;i++) inventory[i]={type:0,count:0};
+  }
+  renderInventoryUI();
+  alert("切换为："+(isCreative?"创造模式":"生存模式"));
+}
+
+const PLAYER_HEIGHT = 1.75;
+const PLAYER_HALF = 0.35;
+let SPAWN_POS = new THREE.Vector3(0, 2.2, 6);
+let playerPos = SPAWN_POS.clone();
+let velY = 0;
+const gravity = -0.012;
+const jumpPower = 0.22;
+let onGround = false;
+const VOID_Y = -15;
+
+let yaw = 0;
+let pitch = 0;
+const speed = 3.5;
+const sprintSpeed = 6;
+const keys = {};
+let pointerLock = false;
+
+const cmdBox = document.getElementById("cmdInputBox");
+const cmdInput = document.getElementById("cmdInput");
+let cmdMode = false;
+
+let dayTime = 200;
+const DAY_SPEED = 0.1;
+let sunMesh,moonMesh;
+let ambientLight,dirLight;
+const DAY_MAX = 1000;
+function isNight(){
+  return dayTime > 650 || dayTime < 150;
+}
+
+const villagerConfig = [
+  {mesh:null, alive:true, pos:new THREE.Vector3(5,1.0,2), hp:2, respawn:new THREE.Vector3(5,1.0,2), walkTimer:0, respawnTimer:0, homeMin:new THREE.Vector3(4,0,0), homeMax:new THREE.Vector3(7,4,3)},
+  {mesh:null, alive:true, pos:new THREE.Vector3(5,1.0,7), hp:2, respawn:new THREE.Vector3(5,1.0,7), walkTimer:0, respawnTimer:0, homeMin:new THREE.Vector3(4,0,5), homeMax:new THREE.Vector3(7,4,8)},
+  {mesh:null, alive:true, pos:new THREE.Vector3(5,1.0,12), hp:2, respawn:new THREE.Vector3(5,1.0,12), walkTimer:0, respawnTimer:0, homeMin:new THREE.Vector3(4,0,10), homeMax:new THREE.Vector3(7,4,13)}
+];
+const VILLAGER_SPEED = 0.008;
+const VILLAGER_RESPAWN_DELAY = 5000;
+const DIST_ESCAPE = 4.0;
+
+let zombieMesh = null;
+let zombieAlive = false;
+let zombiePos = new THREE.Vector3(7,1,0);
+const ZOMBIE_SPEED = 0.006;
+const HOUSE_BOUND_MIN = new THREE.Vector3(3,-1,-1);
+const HOUSE_BOUND_MAX = new THREE.Vector3(9,5,14);
+
+function buildTexture(baseR,baseG,baseB,noiseAmp=22){
+  const size = 64;
+  const c = document.createElement("canvas");
+  c.width = size; c.height = size;
+  const ctx = c.getContext("2d");
+  const img = ctx.createImageData(size,size);
+  const data = img.data;
+  for(let y=0;y<size;y++){
+    for(let x=0;x<size;x++){
+      let noise = Math.sin(x/7)*Math.cos(y/7)*noiseAmp;
+      let r = Math.max(0,Math.min(255,baseR+noise));
+      let g = Math.max(0,Math.min(255,baseG+noise));
+      let b = Math.max(0,Math.min(255,baseB+noise));
+      const i = (y*size+x)*4;
+      data[i]=r; data[i+1]=g; data[i+2]=b; data[i+3]=255;
+    }
+  }
+  ctx.putImageData(img,0,0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2,2);
+  return tex;
+}
+
+// 全部使用字符串key！修复方块ID数字类型漂移变石头
+const textureTable = {
+  "1": buildTexture(118,118,118,24),
+  "2": buildTexture(42,135,48,28),
+  "3": buildTexture(132,82,32,20),
+  "4": buildTexture(76,164,76,32),
+  "5": buildTexture(104,74,46,24),
+  "6": buildTexture(214,194,132,18),
+  "7": buildTexture(100,70,40,15),
+  "8": buildTexture(180,60,60,12),
+  "9": buildTexture(90,65,35,26),
+  "10":buildTexture(170,140,20,30),
+  "11":buildTexture(200,30,30,16),
+  "12":buildTexture(100,100,100,26),
+  "13":buildTexture(122,114,106,24),
+  "14":buildTexture(130,120,80,22)
+};
+const mat = {};
+for(let k in textureTable){
+  mat[k] = new THREE.MeshLambertMaterial({map:textureTable[k]});
+}
+const fallbackMat = mat["1"];
+
+const geo = new THREE.BoxGeometry(1,1,1);
+const villagerGeo = new THREE.BoxGeometry(0.6,1.2,0.6);
+const villagerMat = new THREE.MeshLambertMaterial({color:0xf8e4b7});
+const zombieGeo = new THREE.BoxGeometry(0.6,1.3,0.6);
+const zombieMat = new THREE.MeshLambertMaterial({color:0x496336});
+
+function addItemToInventory(itemType){
+  for(let slot of inventory){
+    if(slot.type === itemType && slot.count < MAX_STACK){
+      slot.count++;
+      renderInventoryUI();
+      return true;
+    }
+  }
+  for(let slot of inventory){
+    if(slot.type === 0){
+      slot.type = itemType;
+      slot.count = 1;
+      renderInventoryUI();
+      return true;
+    }
+  }
+  alert("背包已满！");
+  return false;
+}
+
+function consumeSelectedItem(){
+  const s = inventory[selectedHot];
+  if(s.count <= 0) return false;
+  s.count--;
+  if(s.count <= 0){
+    s.type = 0;
+    s.count = 0;
+  }
+  renderInventoryUI();
+  return true;
+}
+
+function hasBlock(x,y,z){
+  for(let b of blockList){
+    if(Math.round(b.x)===Math.round(x) && Math.round(b.y)===Math.round(y) && Math.round(b.z)===Math.round(z)){
+      return true;
+    }
+  }
+  return false;
+}
+
+function villagerCanMove(nextPos){
+  const ox = Math.floor(nextPos.x - 0.3);
+  const nx = Math.floor(nextPos.x + 0.3);
+  const oy = Math.floor(nextPos.y);
+  const ny = Math.floor(nextPos.y + 1.2);
+  const oz = Math.floor(nextPos.z - 0.3);
+  const nz = Math.floor(nextPos.z + 0.3);
+  for(let x=ox;x<=nx;x++){
+    for(let y=oy;y<=ny;y++){
+      for(let z=oz;z<=nz;z++){
+        if(hasBlock(x,y,z)) return false;
+      }
+    }
+  }
+  return true;
+}
+
+function isInHouseArea(pos){
+  return (pos.x >= HOUSE_BOUND_MIN.x && pos.x <= HOUSE_BOUND_MAX.x &&
+          pos.z >= HOUSE_BOUND_MIN.z && pos.z <= HOUSE_BOUND_MAX.z);
+}
+
+function playerDeath(){
+  playerPos.copy(SPAWN_POS);
+  velY = 0;
+  onGround = false;
+  if(!isCreative){
+    for(let i=0;i<MAX_INV_SLOT;i++) inventory[i]={type:0,count:0};
+    renderInventoryUI();
+  }
+}
+
+function runCommand(inputText){
+  const text = inputText.trim();
+  if(!text.startsWith("/")){
+    alert("指令必须以 / 开头！\n示例：/time 300  /tp 0 3 6  /kill");
+    return;
+  }
+  const args = text.split(" ");
+  const cmd = args[0].toLowerCase();
+
+  if(cmd === "/time"){
+    const num = parseInt(args[1]);
+    if(isNaN(num)){
+      alert("用法：/time [数字] \n范围0~1000");
+      return;
+    }
+    dayTime = THREE.MathUtils.clamp(num,0,1000);
+    alert("✅时间设置成功！dayTime = "+dayTime);
+  }else if(cmd === "/tp"){
+    const tx = parseFloat(args[1]);
+    const ty = parseFloat(args[2]);
+    const tz = parseFloat(args[3]);
+    if(isNaN(tx)||isNaN(ty)||isNaN(tz)){
+      alert("用法：/tp X Y Z\n示例 /tp 0 3 6");
+      return;
+    }
+    playerPos.set(tx,ty,tz);
+    velY = 0;
+    alert("✅传送完成！");
+  }else if(cmd === "/kill"){
+    zombieAlive = false;
+    zombieMesh.visible = false;
+    for(let v of villagerConfig){
+      v.alive = false;
+      v.mesh.visible = false;
+      v.hp = 2;
+      v.respawnTimer = Date.now()+VILLAGER_RESPAWN_DELAY;
+    }
+    alert("✅所有生物已清除！");
+  }else{
+    alert("❌未知指令！可用指令：\n/time 数值\n/tp X Y Z\n/kill");
+  }
+}
+
+function openCmdBar(){
+  cmdMode = true;
+  cmdBox.style.display = "block";
+  cmdInput.value = "/";
+  cmdInput.focus();
+  if(document.pointerLockElement){
+    document.exitPointerLock();
+  }
+}
+function closeCmdBar(){
+  cmdMode = false;
+  cmdBox.style.display = "none";
+  cmdInput.blur();
+}
+
+function init(){
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x446688);
+  camera = new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.1,200);
+  camera.position.copy(playerPos);
+  renderer = new THREE.WebGLRenderer({canvas:cv,antialias:true});
+  renderer.setSize(innerWidth,innerHeight);
+  raycaster = new THREE.Raycaster();
+
+  ambientLight = new THREE.AmbientLight(0xffffff);
+  dirLight = new THREE.DirectionalLight(0xffffff);
+  dirLight.position.set(20,30,-10);
+  scene.add(ambientLight);
+  scene.add(dirLight);
+
+  const sunGeo = new THREE.SphereGeometry(1.2,16,16);
+  const sunMat = new THREE.MeshBasicMaterial({color:0xffee77});
+  sunMesh = new THREE.Mesh(sunGeo,sunMat);
+  scene.add(sunMesh);
+
+  const moonGeo = new THREE.SphereGeometry(0.9,16,16);
+  const moonMat = new THREE.MeshBasicMaterial({color:0xddeeff});
+  moonMesh = new THREE.Mesh(moonGeo,moonMat);
+  scene.add(moonMesh);
+
+  for(let v of villagerConfig){
+    v.mesh = new THREE.Mesh(villagerGeo, villagerMat);
+    v.mesh.position.copy(v.pos);
+    scene.add(v.mesh);
+  }
+  zombieMesh = new THREE.Mesh(zombieGeo,zombieMat);
+  zombieMesh.visible = false;
+  scene.add(zombieMesh);
+
+  renderInventoryUI();
+
+  window.onresize=()=>{
+    camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);
+  }
+
+  cv.addEventListener("click",()=>{
+    if(!cmdMode) cv.requestPointerLock();
+  });
+  document.addEventListener("pointerlockchange",()=>{
+    pointerLock = document.pointerLockElement === cv;
+    tip.style.display = pointerLock ? "none" : "block";
+  });
+
+  document.addEventListener("keydown",e=>{
+    if(cmdMode){
+      if(e.code === "Escape"){
+        closeCmdBar();
+      }
+      return;
+    }
+    keys[e.code]=true;
+    if(e.code==="Space" && onGround) {
+      velY = jumpPower;
+      onGround = false;
+    }
+    if(e.code === "KeyT"){
+      openCmdBar();
+      e.preventDefault();
+    }
+    if(e.code === "KeyE"){
+      invOpen = !invOpen;
+      document.getElementById("invOverlay").style.display = invOpen?"block":"none";
+      if(invOpen) document.exitPointerLock();
+    }
+    if(e.code.startsWith("Digit") && e.code !== "Digit0"){
+      const n = Number(e.code.replace("Digit",""))-1;
+      if(n>=0 && n<9){
+        selectedHot = n;
+        renderInventoryUI();
+      }
+    }
+    if(e.code === "KeyQ"){
+      const s = inventory[selectedHot];
+      if(s.count>0){
+        s.count -=1;
+        if(s.count<=0){s.type=0;s.count=0;}
+        renderInventoryUI();
+      }
+    }
+  });
+  document.addEventListener("keyup",e=>keys[e.code]=false);
+
+  cmdInput.addEventListener("keydown",e=>{
+    if(e.key === "Enter"){
+      runCommand(cmdInput.value);
+      closeCmdBar();
+    }
+    if(e.key === "Escape"){
+      closeCmdBar();
+    }
+  });
+
+  document.addEventListener("mousemove",e=>{
+    if(!pointerLock || cmdMode || invOpen)return;
+    yaw -= e.movementX * 0.002;
+    pitch -= e.movementY * 0.002;
+    pitch = Math.max(-Math.PI/2+0.05, Math.min(Math.PI/2-0.05,pitch));
+  });
+
+  cv.addEventListener("mousedown",onMouseDown);
+
+  setInterval(pollWorld,250);
+  pollWorld();
+  animate();
+}
+
+async function pollWorld(){
+  const res = await fetch(api+"/world");
+  const txt = await res.text();
+  if(txt === lastWorldStr) return;
+  lastWorldStr = txt;
+  const blocks = JSON.parse(txt);
+  blockList = blocks;
+  rebuildBlocks(blocks);
+}
+
+async function saveWorld(){
+  await fetch(api+"/save");
+  alert("世界存档已保存！");
+}
+async function resetWorld(){
+  if(!confirm("确认重置？所有建筑清除，生成全新村庄地形！，重置须要一点时间"))return;
+  await fetch(api+"/resetworld");
+}
+
+function rebuildBlocks(list){
+  for(let m of blockMeshMap.values()) scene.remove(m);
+  blockMeshMap.clear();
+  for(let b of list){
+    //强制转字符串key，彻底解决材质变成石头
+    const tid = String(b.t);
+    let useMat = mat[tid] ?? fallbackMat;
+    const mesh = new THREE.Mesh(geo,useMat);
+    mesh.position.set(b.x,b.y,b.z);
+    scene.add(mesh);
+    blockMeshMap.set(`${b.x},${b.y},${b.z}`,mesh);
+  }
+}
+
+async function sendBlock(x,y,z,t,del){
+  const fd = new FormData();
+  fd.append("x",x);fd.append("y",y);fd.append("z",z);
+  if(!del) fd.append("t",t);
+  fd.append("del",del?"1":"0");
+  const resp = await fetch(api+"/setblock",{method:"POST",body:fd});
+  const ok = await resp.text();
+  if(ok === "ok"){
+    lastWorldStr = "";
+    pollWorld();
+  }
+}
+
+function onMouseDown(e){
+  e.preventDefault();
+  if(invOpen) return;
+  raycaster.setFromCamera(new THREE.Vector2(0,0),camera);
+  const hits = raycaster.intersectObjects(scene.children);
+  if(!hits.length) return;
+  const hit = hits[0];
+
+  let hitVillager = null;
+  for(let v of villagerConfig){
+    if(v.mesh === hit.object && v.alive){
+      hitVillager = v; break;
+    }
+  }
+
+  if(e.button === 0){
+    if(hitVillager){
+      hitVillager.hp -= 1;
+      if(hitVillager.hp <= 0){
+        hitVillager.alive = false;
+        hitVillager.mesh.visible = false;
+        hitVillager.respawnTimer = Date.now() + VILLAGER_RESPAWN_DELAY;
+        hitVillager.hp = 2;
+      }else{
+        alert("村民受到攻击！再击打一次消灭它！");
+      }
+      return;
+    }
+    const point = hit.point.clone();
+    const normal = hit.face.normal.clone();
+    point.add(normal.multiplyScalar(0.51));
+    const bx = Math.round(point.x);
+    const by = Math.round(point.y);
+    const bz = Math.round(point.z);
+
+    const selectedItem = inventory[selectedHot];
+    if(selectedItem.type <= 0) return;
+
+    if(isCreative){
+      sendBlock(bx,by,bz,selectedItem.type,false);
+    }else{
+      if(consumeSelectedItem()){
+        sendBlock(bx,by,bz,selectedItem.type,false);
+      }
+    }
+  }
+  else if(e.button === 2){
+    if(hitVillager){
+      alert("村民：欢迎来到村庄，天黑我会回房屋躲避僵尸！");
+      return;
+    }
+    const pos = hit.object.position;
+    const hx = Math.round(pos.x);
+    const hy = Math.round(pos.y);
+    const hz = Math.round(pos.z);
+    const blockTypeId = getBlockType(hx,hy,hz);
+    if(blockTypeId <= 0) return;
+
+    if(blockTypeId ===7){
+      alert("📦箱子：简易储物箱！");
+      return;
+    }
+    if(blockTypeId ===8){
+      SPAWN_POS = new THREE.Vector3(hx, hy+1.2, hz);
+      alert("🛏已将重生点设置到这张床！");
+      return;
+    }
+
+    if(isCreative){
+      sendBlock(hx,hy,hz,0,true);
+    }else{
+      addItemToInventory(blockTypeId);
+      sendBlock(hx,hy,hz,0,true);
+    }
+  }
+}
+
+function getBlockType(x,y,z){
+  for(let b of blockList){
+    if(Math.round(b.x)==x&&Math.round(b.y)==y&&Math.round(b.z)==z) return b.t;
+  }
+  return 0;
+}
+
+function resolveCollision(newPos){
+  const ox = Math.floor(newPos.x-PLAYER_HALF);
+  const nx = Math.floor(newPos.x+PLAYER_HALF);
+  const oy = Math.floor(newPos.y);
+  const ny = Math.floor(newPos.y+PLAYER_HEIGHT);
+  const oz = Math.floor(newPos.z-PLAYER_HALF);
+  const nz = Math.floor(newPos.z+PLAYER_HALF);
+  for(let x=ox;x<=nx;x++){
+    for(let y=oy;y<=ny;y++){
+      for(let z=oz;z<=nz;z++){
+        if(hasBlock(x,y,z)) return false;
+      }
+    }
+  }
+  return true;
+}
+
+function updateAllVillagers(){
+  for(let v of villagerConfig){
+    if(!v.alive){
+      if(Date.now() > v.respawnTimer){
+        v.alive = true;
+        v.hp = 2;
+        v.pos.copy(v.respawn);
+        v.mesh.position.copy(v.pos);
+        v.mesh.visible = true;
+      }
+      continue;
+    }
+    v.mesh.visible = true;
+    v.walkTimer++;
+    let dir = new THREE.Vector3();
+
+    if(isNight()){
+      dir.copy(v.respawn).sub(v.pos).normalize();
+    }else{
+      const distToPlayer = v.pos.distanceTo(playerPos);
+      if(distToPlayer < DIST_ESCAPE){
+        dir.copy(v.pos).sub(playerPos).normalize();
+      }else if(v.walkTimer > 320){
+        v.walkTimer = 0;
+        const ang = Math.random() * Math.PI * 2;
+        dir.set(Math.cos(ang),0,Math.sin(ang));
+      }
+    }
+
+    const nextPos = v.pos.clone().add(dir.clone().multiplyScalar(VILLAGER_SPEED));
+    nextPos.x = THREE.MathUtils.clamp(nextPos.x, v.homeMin.x, v.homeMax.x);
+    nextPos.z = THREE.MathUtils.clamp(nextPos.z, v.homeMin.z, v.homeMax.z);
+
+    if(villagerCanMove(nextPos)){
+      v.pos.copy(nextPos);
+    }else{
+      v.walkTimer += 80;
+      const ang = Math.random() * Math.PI * 2;
+      dir.set(Math.cos(ang),0,Math.sin(ang));
+    }
+    v.mesh.position.copy(v.pos);
+    v.mesh.lookAt(v.pos.clone().add(dir));
+  }
+}
+
+function updateZombie(){
+  if(!isNight()){
+    zombieAlive = false;
+    zombieMesh.visible = false;
+    return;
+  }
+  if(!zombieAlive){
+    zombieAlive = true;
+    zombiePos.set(8,1, -2);
+  }
+  zombieMesh.visible = true;
+
+  let minDist = 999;
+  let targetPos = null;
+  const distPlayer = zombiePos.distanceTo(playerPos);
+  if(distPlayer < minDist){
+    minDist = distPlayer;
+    targetPos = playerPos;
+  }
+  for(let v of villagerConfig){
+    if(v.alive){
+      const d = zombiePos.distanceTo(v.pos);
+      if(d < minDist){
+        minDist = d;
+        targetPos = v.pos;
+      }
+    }
+  }
+  if(!targetPos) return;
+
+  let dir = targetPos.clone().sub(zombiePos).normalize();
+  const nextPos = zombiePos.clone().add(dir.multiplyScalar(ZOMBIE_SPEED));
+  if(!isInHouseArea(nextPos) && villagerCanMove(nextPos)){
+    zombiePos.copy(nextPos);
+  }
+  zombieMesh.position.copy(zombiePos);
+  zombieMesh.lookAt(targetPos);
+}
+
+function updateDayNight(){
+  dayTime += DAY_SPEED;
+  if(dayTime > DAY_MAX) dayTime = 0;
+  const angle = dayTime / DAY_MAX * Math.PI * 2;
+  const sunDist = 40;
+  sunMesh.position.set(Math.cos(angle)*sunDist, Math.sin(angle)*sunDist, -15);
+  moonMesh.position.set(-Math.cos(angle)*sunDist, -Math.sin(angle)*sunDist, -15);
+
+  if(!isNight()){
+    ambientLight.intensity = 0.72;
+    dirLight.intensity = 0.85;
+    scene.background.setHex(0x4477aa);
+  }else{
+    ambientLight.intensity = 0.14;
+    dirLight.intensity = 0.16;
+    scene.background.setHex(0x0c1428);
+  }
+}
+
+function animate(){
+  requestAnimationFrame(animate);
+  camera.rotation.order = "YXZ";
+  camera.rotation.y = yaw;
+  camera.rotation.x = pitch;
+
+  updateDayNight();
+  updateAllVillagers();
+  updateZombie();
+
+  if(playerPos.y < VOID_Y){
+    playerDeath();
+  }
+
+  document.getElementById("coord").textContent =
+      `坐标 X:${playerPos.x.toFixed(2)} Y:${playerPos.y.toFixed(2)} Z:${playerPos.z.toFixed(2)} | 模式：${isCreative?"创造":"生存"}`;
+
+  const forward = new THREE.Vector3(0,0,-1).applyEuler(new THREE.Euler(0,yaw,0));
+  const right = new THREE.Vector3(1,0,0).applyEuler(new THREE.Euler(0,yaw,0));
+  const moveDir = new THREE.Vector3();
+  const spd = keys["ShiftLeft"] ? sprintSpeed : speed;
+
+  if(keys["KeyW"]) moveDir.add(forward);
+  if(keys["KeyS"]) moveDir.sub(forward);
+  if(keys["KeyA"]) moveDir.sub(right);
+  if(keys["KeyD"]) moveDir.add(right);
+
+  if(moveDir.length()>0) moveDir.normalize().multiplyScalar(spd*0.016);
+
+  const testPos = playerPos.clone().add(moveDir);
+  if(resolveCollision(testPos)){
+    playerPos.copy(testPos);
+  }
+
+  velY += gravity;
+  playerPos.y += velY;
+
+  onGround = false;
+  if(!resolveCollision(playerPos)){
+    if(velY < 0){
+      playerPos.y = Math.ceil(playerPos.y);
+      velY = 0;
+      onGround = true;
+    }else{
+      velY = 0;
+    }
+  }
+
+  camera.position.copy(playerPos);
+  renderer.render(scene,camera);
+}
+init();
+</script>
+</body>
+)HTML";

@@ -1,0 +1,3 @@
+﻿HS: b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnec'
+S1: b'\x02\x00\x04\x00/\x0bESP32-P4 MC\x051.8.8\x00\x00\x00'
+S2: b'\x05\x08TestUser\t}3\x92\x86Z?<\x8bJ\xda\x1c4sFl'

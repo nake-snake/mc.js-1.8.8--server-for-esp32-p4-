@@ -1,0 +1,4 @@
+build/
+managed_components/
+_baseline_backup/
+*.log

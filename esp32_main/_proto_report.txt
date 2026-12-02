@@ -1,0 +1,275 @@
+EaglercraftX / Minecraft 1.8.8 (protocol 47) 服务端→客户端数据包格式逆向报告
+================================================================================
+数据源: C:/esp32_test/classes.js (14,907,087 字符, TeVM/GWT 混淆 JS)
+辅助参考: C:/esp32_test/eagler_ref/ (BungeeCord 网关代码, 仅含编解码框架, 无包定义)
+方法: 通过文件内嵌的类元数据表 ($rt_metadata) 与反混淆映射表，把可读类名
+      映射到混淆类名，再定位各包的 readPacketData / writePacketData 函数。
+      下列结论除明确标注"推测"外，均为 classes.js 中的直接代码证据。
+
+--------------------------------------------------------------------------------
+0. 反混淆基础（阅读代码用的字典）
+--------------------------------------------------------------------------------
+类元数据表条目形如:  ACC,"S0FPacketSpawnMob",61,D,[Dz],...,["dk",Hty(Es6),...]
+其中 "dk"=readPacketData, "dD"=writePacketData, "dj"=processPacket。
+字符串池: C(n) = $rt_s(n) = $rt_stringPool_instance[n]。
+
+ByteBuf 读取原语（均从 classes.js 函数体确认）:
+  EgU = readVarInt         (逐字节 &127、移位 7、最多 5 字节)
+  E02 = readInt            (4 字节大端, EkG)
+  FJf = readShort          (2 字节, 底层 C_x)
+  CXH = readByte           (1 字节)
+  DJI = readUnsignedByte   (1 字节, (c&255)<<16>>16)
+  DKW = readBoolean        (1 字节)
+  E3r = readFloat          (4 字节, $rt_intBitsToFloat)
+  CDk = readLong           (8 字节)
+  Esp = readBlockPos       (readLong 后拆 x/y/z)
+  CQl = readString(maxLen) (VarInt 长度 + UTF-8)
+  C_d = readChatComponent  (CQl(...,32767) + JSON 解析)
+  EFZ = readByteArray(max) (VarInt 长度 + 原始字节)
+  ESz = readWatchableObjects (metadata 项列表)
+写入原语: EUu=writeVarInt, ErZ=writeInt, ElJ=writeShort,
+          Es5=writeByte, CMb=writeFloat, FxY=writeLong, GkK=writeWatchableObjects。
+
+--------------------------------------------------------------------------------
+1. PLAY 0x0F Spawn Mob（生成生物）
+--------------------------------------------------------------------------------
+类: ACC = S0FPacketSpawnMob
+readPacketData: Es6  @ classes.js 偏移 5857946
+writePacketData: EEt @ 偏移 5858536
+
+字段顺序（与 vanilla 1.8.8 一致，全部有直接代码证据）:
+  1) entityId      : VarInt        (EgU)   -> a.bMt
+  2) entityType    : 无符号字节    (CXH, &255) -> a.ciz
+  3) x             : Int (32 位定点，单位 1/32 格) (E02) -> a.bZ_
+  4) y             : Int (同上)                          -> a.b0a
+  5) z             : Int (同上)                          -> a.b0b
+  6) yaw           : byte (角度*256/360) (CXH) -> a.cnT
+  7) pitch         : byte (同上)           (CXH) -> a.cDF
+  8) headYaw       : byte (同上)           (CXH) -> a.cl4
+  9) velocityX     : short (速度*8000)     (FJf) -> a.chx
+ 10) velocityY     : short                 (FJf) -> a.chy
+ 11) velocityZ     : short                 (FJf) -> a.chz
+ 12) metadata      : WatchableObject 列表 (ESz) -> a.b0F
+
+关键代码:
+function Es6(a,b){... $z=EgU(b);a.bMt=c; ... $z=CXH(b);a.ciz=d&255;
+  $z=E02(b);a.bZ_=c; $z=E02(b);a.b0a=c; $z=E02(b);a.b0b=c;
+  $z=CXH(b);a.cnT=c; $z=CXH(b);a.cDF=c; $z=CXH(b);a.cl4=c;
+  $z=FJf(b);a.chx=c; $z=FJf(b);a.chy=c; $z=FJf(b);a.chz=c;
+  $z=ESz(b);a.b0F=b; ...}
+写入侧 EEt 顺序完全相同: EUu(VarInt) → Es5(byte) → ErZ×3(Int) → Es5×3(byte)
+  → ElJ×3(short) → GkK(metadata)。
+
+坐标是 Int 而非 Double: CRT(a,b) 中 a.bZ_=Bh(b.g*32.0) 等，Bh 为取整；
+处理函数 D2L 中用 a.bZ_/32.0 还原。yaw/pitch/headYaw 均为 (angle*256/360|0)<<24>>24。
+速度限值 ±3.9，*8000 定点。
+metadata 布局见第 3 节（Spawn Mob 末尾直接跟 metadata 列表）。
+
+--------------------------------------------------------------------------------
+2. 生物实体类型数字 ID
+--------------------------------------------------------------------------------
+实体注册表（FiW 调用，classes.js 偏移 4181249~4183700）直接从代码读取:
+  b=F(Pc); ... f=50; e=894731; g=0;      FiW(b,d,c,f,e,g)   -> Pc
+  b=F(Xu); ... e=51; ...                 FiW(b,d,c,e,g,f)   -> Xu
+  b=F(Nt); ... e=54; ...                 FiW(b,d,c,e,g,f)   -> Nt
+  b=F(OZ); ... e=90; ...                 FiW(b,d,c,e,g,f)   -> OZ
+  b=F(XT); ... e=91; ...                 FiW(b,d,c,e,g,f)   -> XT
+  b=F(Vl); ... e=92; ...                 FiW(b,d,c,e,g,f)   -> Vl
+  b=F(KL); ... e=93; ...                 FiW(b,d,c,e,g,f)   -> KL
+
+类元数据表确认混淆类名:
+  Pc,"EntityCreeper",124,JN ...
+  Xu,"EntitySkeleton",124,JN ...
+  Nt,"EntityZombie",124,JN ...
+  OZ,"EntityPig",122,NA ...
+  XT,"EntitySheep",122,NA ...
+  Vl,"EntityCow",122,NA ...
+  KL,"EntityChicken",122,NA ...
+
+最终对应关系（Spawner 的 entityType 字段直接填这个数字）:
+  creeper = 50      skeleton = 51     zombie = 54
+  pig     = 90      sheep    = 91     cow    = 92
+  chicken = 93
+（其余相邻项: spider=52, giant=53, slime=55, ghast=56, zombie_pigman=57,
+  enderman=58, silverfish=59, cave_spider=60, wolf=61, villager=63 等。）
+
+--------------------------------------------------------------------------------
+3. Entity Metadata (0x1C) 与血量属性
+--------------------------------------------------------------------------------
+类: ATv = S1CPacketEntityMetadata
+readPacketData: DWr @ 偏移 5879913:
+  function DWr(a,b){ ... $z=EgU(b);a.csZ=c;        // entityId: VarInt
+                       $z=ESz(b);a.bFr=b; }        // metadata 列表
+
+metadata 项格式（ESz @ 偏移 10733414，直接证据）:
+  - 每项是 1 字节头: type = (byte & 224)>>5, index = byte & 31
+    即头字节 = (type<<5)|index；这与已知 0xAA=(5<<5)|10 一致。
+  - 0x7F 表示列表结束（ESz: if(d==127)return c;）。
+  - 类型编号与随后字节:
+      type 0 = Byte   : 1 字节 (CXH)
+      type 1 = Short  : 2 字节 (FJf)
+      type 2 = Int    : 4 字节 (E02)
+      type 3 = Float  : 4 字节 (E3r)
+      type 4 = String : CQl(b, 32767)
+      type 5 = ItemStack : C1u(b)
+      type 6 = BlockPos : 3×Int (BzH: (y<<8)|(z<<4)|x)
+      type 7 = Rotations : 3×Float
+    （代码 switch(e) 中 case 0..7 分别跳到对应读取状态；case 6 落到读取
+      三个 int 的状态，即 BlockPos。）
+
+血量属性（发生物血量用）:
+  EntityLiving.entityInit() = DHC @ 偏移 1549734:
+    function DHC(a){ ... b=a.S; c=7; d=Ba(0);  DNt(b,c,d);   // index 7: byte
+                        b=a.S; c=8; d=Dl(0);  DNt(b,c,d);   // index 8: int
+                        b=a.S; c=9; d=Dl(0);  DNt(b,c,d);   // index 9: int
+                        b=a.S; c=6; d=EY(1.0);DNt(b,c,d); } // index 6: float = 血量
+  DNt = DataWatcher.addObject（由反混淆映射表 "DNt","addObject" 确认）。
+  => 血量 metadata: index = 6, type = 3 (float)
+     头字节 = (3<<5)|6 = 0x66，后跟 4 字节大端 float。
+  例: 满血 20.0 时发送 66 41 A0 00 00，再跟 7F 结束。
+  （注意: EY(1.0) 只是注册时的默认值；实际血量由 0x06 Update Health 和
+    metadata 共同维护。=<推测> 具体"满血值"按 20.0 处理是 MC 1.8 惯例，
+   classes.js 中未逐字节验证该常量。）
+
+--------------------------------------------------------------------------------
+4. PLAY 0x06 Update Health（更新生命/饥饿）
+--------------------------------------------------------------------------------
+类: A1l = S06PacketUpdateHealth
+readPacketData: FOX @ 偏移 5837601:
+  function FOX(a,b){ ... $z=E3r(b); a.coQ=c;   // health: float
+                       $z=EgU(b); a.bCs=d;   // food: VarInt (整数!)
+                       $z=E3r(b); a.bOa=c; } // saturation: float
+writePacketData GqM: CMb(float) → EUu(VarInt) → CMb(float)。
+=> health = float(4B), food = VarInt, saturation = float(4B)。
+
+--------------------------------------------------------------------------------
+5. PLAY 0x12 / 0x1A / 0x0B（速度、实体状态、动画）
+--------------------------------------------------------------------------------
+[0x12 Entity Velocity] 类 BeE = S12PacketEntityVelocity
+  read CFS @ 5864487: EgU(VarInt) eid → FJf×3 (vx,vy,vz, short)
+  处理函数 C9w 用 /8000.0 还原速度。
+  => eid: VarInt; 速度: 三个 short (值 = 速度*8000)。
+
+[0x1A Entity Status] 类 A_l = S19PacketEntityStatus（Mojang 类名遗留）
+  read DNa @ 5876125:
+    function DNa(a,b){ ... $z=E02(b); a.cli=c;   // eid: Int !!!
+                         $z=CXH(b); a.clC=c; } // status: byte
+  write F3X: ErZ(Int) → Es5(byte)。
+  => eid 是 4 字节 Int（不是 VarInt），status 是 1 字节。
+     这是与多数包不同的关键点，服务端必须按 Int 写。
+  （状态号 21 = 死亡动画，见 FU6 中 if(d!=21) 分支。）
+
+[0x0B Animation] 类 Bcl = S0BPacketAnimation
+  read D$v @ 5848223: EgU(VarInt) eid → DJI (1 字节 animationType)
+  write EDs: EUu(VarInt) → Es5(byte)。
+  => eid: VarInt; animationType: 1 字节。
+  客户端处理 Ef6: 0=挥手, 1=受伤, 2=离开床, 3=吃东西, 4=暴击, 5=魔法暴击。
+
+--------------------------------------------------------------------------------
+6. PLAY 0x0A Use Bed（使用床）
+--------------------------------------------------------------------------------
+类: BeW = S0APacketUseBed
+read Ckg @ 5847186:
+  function Ckg(a,b){ ... $z=EgU(b); a.ccx=c;   // entityId: VarInt
+                       $z=Esp(b); a.cuC=b; }   // BlockPos
+write CUT: EUu(VarInt) → FBS(BlockPos)。
+Esp @ 4787868 内部: $z=CDk(a) 读 8 字节 long，然后
+  x = (v<<38)>>38  (低 26 位), y = (v>>26<<52)>>52 (中 12 位),
+  z = (v>>38)>>38  (高 26 位)，即 BlockPos.toLong 的打包格式。
+=> eid: VarInt; 床坐标: 8 字节 long, x 低 26 位 / y 中 12 位 / z 高 26 位。
+
+--------------------------------------------------------------------------------
+7. PLAY 0x2D Open Window（打开窗口）
+--------------------------------------------------------------------------------
+类: AGt = S2DPacketOpenWindow
+read FBu @ 偏移 5915762:
+  function FBu(a,b){ ... $z=DJI(b);a.be9=c;          // windowId: 1 字节
+                       c=32; $z=CQl(b,c);a.a3$=d;    // inventoryType: 字符串, max 32 字符
+                       $z=C_d(b);a.bfI=d;            // windowTitle: 聊天组件(JSON 字符串)
+                       $z=DJI(b);a.bLV=c;            // slotCount: 1 字节
+                       d=a.a3$; e=C(3546);
+                       $z=Bi(d,e); if(!c)return;     // 仅当类型 == C(3546) 时
+                       $z=E02(b);a.ch0=c; }          //   额外读一个 Int entityId
+
+重要更正（有直接代码证据）: C(3546) = "EntityHorse"，不是 "minecraft:chest"！
+  - 额外的 int 字段只在 inventoryType 恰为 "EntityHorse" 时才读（马匹背包）。
+  - C(5052)="minecraft:container", C(5053)="minecraft:villager"；
+    处理函数 CgH @ 5916798 中 "minecraft:container" 走普通箱子容器分支，
+    "EntityHorse" 才用 a.ch0（额外 entityId）去查实体。
+  - "minecraft:chest" 是字符串池 C(4454)，被 BlockChest/ItemChest 的
+    getGuiID() 使用（如 Exo(a){return C(4454);}），即可作为 inventoryType；
+    但客户端 readPacketData 对它**不会**读额外 int。
+
+=> 对 chest，发送格式（无额外字段）:
+   windowId      : 1 字节 (unsigned byte)
+   inventoryType : 字符串 "minecraft:container"（1.8.8 最稳妥；"minecraft:chest"
+                   也能被 GUI ID 机制识别，=<推测> 实际显示需用前者验证）
+   windowTitle   : JSON 聊天组件字符串，如 {"text":"Chest"}
+   slotCount     : 1 字节（单箱 27，双箱 54）
+  【不要】发送额外的 Int entityId —— 只有 "EntityHorse" 才需要。
+
+--------------------------------------------------------------------------------
+8. Chunk Data (0x21) 中 blockLight / skyLight 的字节索引顺序
+--------------------------------------------------------------------------------
+包读取 Dt3 @ 5889967:
+  E02(chunkX) → E02(chunkZ) → DKW(fullChunk, 1 字节 bool)
+  → FJf(short, section bitmask, 存 a.bu0.Qy)
+  → EFZ(b, 16777216) 读 VarInt 长度 + 数据字节数组（存 a.bu0.xq）。
+
+section 内数据顺序（解码 DSC @ 9825392 与打包 GEb @ 5891018、BpE 互为印证）:
+  1) blocks: 8192 字节 = 4096 个 little-endian short
+     DSC: h[j]=((k[e+1]&255)<<8|k[e]&255)&65535; e+=2; j++ (4096 次)
+     索引: a.bfb.data[c<<8|d<<4|b]，b=x, c=y, d=z
+  2) blockLight: 2048 字节（a0k.D$，NibbleArray）
+     DSC: m=h[l].a0k; Cj(b,e,m.D$,0,m.D$.data.length)
+  3) skyLight: 2048 字节（bni.D$，仅当维度有天空光时；f=a.eZ.b9.jP?0:1）
+     DSC: if(f){ o=h[n].bni; Cj(b,e,o.D$,0,o.D$.data.length); }
+  4) biomes: 256 字节（仅 fullChunk 为真时）
+  BpE 校验大小: 8192*sectionCount + 2048*sectionCount
+                + (有天空光?2048*sectionCount:0) + (fullChunk?256:0)。
+
+NibbleArray 索引（直接证据，偏移 11380326 附近）:
+  function BzH(a,b,c,d){return c<<8|d<<4|b;}      // b=x, c=y, d=z
+  function ANy(a,b,c,d){                          // get
+    b=BzH(a,b,c,d); c=(b&1)<<2;
+    return a.D$.data[b>>1]>>c&15; }
+  function AS2(a,b,c,d,e){                        // set
+    b=BzH(a,b,c,d); c=b>>1; b=(b&1)<<2; f=a.D$.data;
+    f[c]=(f[c]&(15<<b^(-1))|(e&15)<<b)<<24>>24; }
+  function G7E(a){a.D$=BP(2048);}                 // NibbleArray 固定 2048 字节
+
+=> 结论: index = (y<<8)|(z<<4)|x （y,z,x 均为 section 内 0..15）。
+   字节序号 = index >> 1；半字节位移 = (index & 1)*4。
+   index 为偶数（x 偶数）→ 低 4 位；index 为奇数（x 奇数）→ 高 4 位。
+   火把发光: 在对应 section 的 blockLight 2048 字节数组中按上述公式写入 0..15。
+
+--------------------------------------------------------------------------------
+9. PLAY 0x1F Set Experience（经验条，可选）
+--------------------------------------------------------------------------------
+类: A7P = S1FPacketSetExperience
+read GlL @ 5884055:
+  function GlL(a,b){ ... $z=E3r(b);a.cCN=c;  // experienceBar: float (0.0~1.0)
+                       $z=EgU(b);a.co$=d;    // level: VarInt
+                       $z=EgU(b);a.cq7=d; }  // totalExperience: VarInt
+write Cci: CMb(float) → EUu(VarInt) → EUu(VarInt)。
+=> float progress, VarInt level, VarInt totalExp。
+
+--------------------------------------------------------------------------------
+10. 快速建包参考（字节序均为大端，除 BlockPos long 的打包方式）
+--------------------------------------------------------------------------------
+0x0F SpawnMob     : VarInt eid | u8 type | i32 x | i32 y | i32 z | i8 yaw | i8 pitch
+                     | i8 headYaw | i16 vx | i16 vy | i16 vz | metadata... | 0x7F
+0x06 UpdateHealth : f32 health | VarInt food | f32 saturation
+0x0A UseBed       : VarInt eid | i64 blockPos
+0x0B Animation    : VarInt eid | u8 animationId
+0x12 Velocity     : VarInt eid | i16 vx | i16 vy | i16 vz
+0x1A EntityStatus : i32 eid | u8 status          <<< eid 是 Int，不是 VarInt
+0x1C Metadata     : VarInt eid | (u8 header=(type<<5)|index, value)... | 0x7F
+                     血量: header 0x66 + f32
+0x1F SetExp       : f32 progress | VarInt level | VarInt totalExp
+0x21 ChunkData    : i32 x | i32 z | u8 fullChunk | u16 sectionMask
+                     | VarInt dataLen | data[ ... ]
+                     (data: 每存在 section → 8192B blocks + 2048B blockLight
+                      + 2048B skyLight(如有) ; fullChunk 时末尾 + 256B biomes)
+0x2D OpenWindow   : u8 windowId | string type | string title(JSON) | u8 slotCount
+                     [仅 type=="EntityHorse" 时 + i32 entityId]

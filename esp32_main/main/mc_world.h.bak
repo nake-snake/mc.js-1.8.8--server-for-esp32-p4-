@@ -1,0 +1,58 @@
+/*
+ * mc_world.h - 网页版 MC 方块世界管理（ESP-IDF 移植自 esp32_4_a.ino）
+ */
+#pragma once
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define MAX_BLOCKS 20000
+
+/* 方块类型 ID（与前端 JS 的 blockNames 对应） */
+#define BLOCK_STONE    1
+#define BLOCK_GRASS    2
+#define BLOCK_WOOD     3
+#define BLOCK_LEAF     4
+#define BLOCK_DIRT     5
+#define BLOCK_SAND     6
+#define BLOCK_CHEST    7
+#define BLOCK_BED      8
+#define BLOCK_FARMLAND 9
+#define BLOCK_WHEAT    10
+#define BLOCK_APPLE    11
+#define BLOCK_COAL_ORE 12
+#define BLOCK_IRON_ORE 13
+#define BLOCK_GOLD_ORE 14
+
+typedef struct {
+    int32_t x, y, z;
+    uint8_t type;
+} block_t;
+
+/* 分配方块数组（优先 PSRAM）并清零计数，失败返回 false */
+bool mc_world_init(void);
+
+/* 返回 (x,y,z) 处方块索引，不存在返回 -1 */
+int mc_world_find(int x, int y, int z);
+
+/* 新增或覆盖方块，满则返回 false */
+bool mc_world_add(int x, int y, int z, int type);
+
+/* 删除方块，返回是否删除成功 */
+bool mc_world_remove(int x, int y, int z);
+
+/* 生成全新地形（村庄+矿脉+农田），并自动存档 */
+void mc_world_reset_terrain(void);
+
+int mc_world_count(void);
+
+/* 第 i 个方块（供导出/存档用），i 越界返回 NULL */
+const block_t *mc_world_get(int i);
+
+#ifdef __cplusplus
+}
+#endif

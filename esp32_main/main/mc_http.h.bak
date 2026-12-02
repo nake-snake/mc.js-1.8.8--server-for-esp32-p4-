@@ -1,0 +1,17 @@
+/*
+ * mc_http.h - HTTP 服务器（网页版 MC API）
+ */
+#pragma once
+
+#include "esp_err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* 启动 HTTP 服务器（端口 80）并注册 / /world /setblock /save /resetworld */
+esp_err_t mc_http_start(void);
+
+#ifdef __cplusplus
+}
+#endif

@@ -1,0 +1,17 @@
+I (121) esp_image: segment 1: paddr=0003acc8 vaddr=30100000 sizeW (7142) mc_wifi: WiFi 断开 (reason=203)，重连中...
+I (7142) H_API: esp_wifi_remote_connect
+W (9572) mc_wifi: WiFi 断开 (reason=205)，重连中...
+I (9572) H_API: esp_wifi_remote_connect
+I (12302) esp_wifi_remote: esp_wifi_internal_reg_rxcb: sta: 0x40045530
+I (12302) mc_wifi: rxcb 已注册
+I (12302) mc_wifi: 已关联 AP，等待 IP...
+I (13352) esp_netif_handlers: sta ip: 192.168.3.170, mask: 255.255.255.0, gw: 192.168.3.1
+I (13352) mc_wifi: WiFi 已连接，IP: 192.168.3.170
+I (13352) mc_server: WiFi 已连接
+I (13362) mc_http: HTTP 服务器已启动：http://0.0.0.0:80/1.8.8/
+I (13362) mc_ws: WebSocket 服务器已启动：ws://0.0.0.0:8081/
+I (13372) mc_proto: MC 1.8.8 协议核心已就绪 (协议 47, 区块半径 2, 生物/箱子/昼夜已启用)
+I (13372) mc_server: 游戏任务启动
+I (13372) mc_server: === 启动完成 ===
+I (13382) mc_server: 浏览器打开: http://192.168.3.170/1.8.8/  (游戏端口 ws://192.168.3.170:8081/)
+I (13392) main_task: Returned from app_main()
